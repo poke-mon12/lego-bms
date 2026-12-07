@@ -1,6 +1,6 @@
 'use strict';
 /* JBD BMS PWA — Web Bluetooth, протокол JBD (Xiaoxiang) */
-const VERSION = '1.15.0';
+const VERSION = '1.15.1';
 const SVC = 0xff00, RX = 0xff01, TX = 0xff02;
 // Felicity Solar (FLA/FLB/LPBF): текстові команди, відповідь JSON
 const FEL_SVC = '6e6f736a-4643-4d44-8fa9-0fafd005e455';
@@ -303,6 +303,10 @@ function felParse(j) {
     soh: soc[1] != null ? soc[1] / 10 : null,
     boardTemps: felRow(j, 'BTemp', 1).filter(x => x != null && x !== 0x7fff && x !== 65535 && Math.abs(x) < 2000).map(x => x / 10),
     limits: (() => { const v = felRow(j, 'LVolCur', 0), c = felRow(j, 'LVolCur', 1); return v.length ? { cvl: v[0] / 10, dvl: v[1] / 10, ccl: c[0], dcl: c[1] } : null; })(),
+    mm: (() => { const v = felRow(j, 'BMaxMin', 0), ix = felRow(j, 'BMaxMin', 1); return (v[0] != null && v[1] != null) ? { max: v[0], min: v[1], maxI: ix[0] ?? 0, minI: ix[1] ?? 0 } : null; })(),
+    heat: j.HtCuSt != null ? felNum(j.HtCuSt) : null,
+    bbfault: felNum(j.BBfault) || 0, bbwarn: felNum(j.BBwarn) || 0,
+    packV: felRow(j, 'BattList', 0).filter(x => x != null && x !== 65535 && x > 0).map(x => x / 1000),
     state: felNum(j.Bstate), estate: felNum(j.Estate), bmsDate: j.date || null,
     type: j.Type, subType: j.SubType, sn: j.DevSN,
   };
@@ -359,7 +363,20 @@ function applyDriverUi0() {
       $('bReadP').disabled = true;
     } else {
     $('pInfo').textContent = 'Felicity: зміна параметрів ще не підтримується';
-    $('pBody').innerHTML = '<div class="card"><div class="ct">Felicity Solar</div><p class="lbl" style="font-size:14px">Протокол налаштувань Felicity не опублікований. Щоб додати запис параметрів, потрібен Bluetooth-лог (HCI snoop) з телефона, поки офіційний застосунок Fsolar змінює параметр.</p><p class="lbl" style="font-size:14px">Моніторинг працює повністю. Сирі дані BMS — у вкладці «Сервіс».</p></div>';
+    $('pBody').innerHTML = '<div class="card"><div class="ct">Felicity Solar</div>'
+      + '<p class="lbl" style="font-size:14px">Запис налаштувань потребує Bluetooth-логу (HCI snoop) офіційного Fsolar. Моніторинг працює повністю.</p>'
+      + '<p class="lbl" style="font-size:14px">Можна запитати у BMS довільну команду і скопіювати відповідь (наприклад кадр параметрів):</p>'
+      + '<div style="display:flex;gap:8px;margin:8px 0"><input id="felParaCmd" value="get dev para" style="flex:1;padding:8px;font-family:monospace;font-size:13px"><button id="felParaBtn" class="btn">Запитати</button></div>'
+      + '<textarea id="felParaOut" readonly placeholder="Відповідь BMS зʼявиться тут" style="width:100%;box-sizing:border-box;min-height:160px;font-family:monospace;font-size:12px;white-space:pre"></textarea>'
+      + '<button id="felParaCopy" class="btn" style="margin-top:8px">Копіювати</button></div>';
+    $('felParaBtn').onclick = async () => {
+      const cmd = $('felParaCmd').value.trim(); if (!cmd) return;
+      $('felParaBtn').disabled = true; $('felParaOut').value = 'запит…';
+      try { const r = await exclusive(() => felCmd(cmd)); $('felParaOut').value = typeof r === 'string' ? r : JSON.stringify(r, null, 1); }
+      catch (e) { $('felParaOut').value = 'Помилка: ' + e.message; }
+      finally { $('felParaBtn').disabled = false; }
+    };
+    $('felParaCopy').onclick = () => { navigator.clipboard?.writeText($('felParaOut').value); toast('Скопійовано'); };
     $('bReadP').disabled = true;
     }
   } else $('bReadP').disabled = false;
@@ -1171,13 +1188,21 @@ function renderMon() {
   if (b.fel) {
     $('temps').innerHTML = tCards.map(([n, t]) => `<div class="card"><div class="lbl">${n}</div><div class="val">${fmt(t, 1)} °C</div></div>`).join('');
     const L = b.limits;
-    $('limCard').style.display = L ? '' : 'none';
-    if (L) $('limBody').innerHTML =
+    $('limCard').style.display = (L || b.mm || b.heat != null) ? '' : 'none';
+    const modeTxt = b.a > 0.5 ? 'Заряд' : b.a < -0.5 ? 'Розряд' : 'Спокій';
+    let sr = `<div class="kv"><span>Режим</span><b class="mono">${modeTxt}</b></div>`;
+    if (b.heat != null) sr += `<div class="kv"><span>Підігрів</span><b class="mono">${b.heat ? 'увімк.' : 'вимк.'}</b></div>`;
+    if (b.mm) sr += `<div class="kv"><span>Макс / мін банка</span><b class="mono">${(b.mm.max / 1000).toFixed(3)} (№${b.mm.maxI + 1}) / ${(b.mm.min / 1000).toFixed(3)} (№${b.mm.minI + 1})</b></div>`;
+    if (b.packV && b.packV.length) sr += `<div class="kv"><span>Пакетів</span><b class="mono">${b.packV.length}${b.packV.length > 1 ? ' · ' + b.packV.map(v => fmt(v, 2)).join(' / ') + ' V' : ''}</b></div>`;
+    if (b.bbfault || b.bbwarn) sr += `<div class="kv"><span>Аварії 2-го рівня</span><b class="mono" style="color:#B45309">fault ${b.bbfault} / warn ${b.bbwarn}</b></div>`;
+    sr += `<div class="kv"><span>Статус E/B</span><b class="mono">0x${(b.estate || 0).toString(16).toUpperCase()} / 0x${(b.state || 0).toString(16).toUpperCase()}</b></div>`;
+    $('limBody').innerHTML = sr + (L ? (
       `<div class="kv"><span>Напруга заряду (CVL)</span><b class="mono">${fmt(L.cvl, 1)} V</b></div>` +
       `<div class="kv"><span>Напруга відсічки розряду (DVL)</span><b class="mono">${fmt(L.dvl, 1)} V</b></div>` +
       `<div class="kv"><span>Ліміт струму заряду (CCL)</span><b class="mono">${L.ccl ?? '—'}</b></div>` +
       `<div class="kv"><span>Ліміт струму розряду (DCL)</span><b class="mono">${L.dcl ?? '—'}</b></div>` +
-      `<div class="hint" style="padding-left:0;padding-right:0">Струми — сирі значення BMS, масштаб не підтверджено</div>`;
+      `<div class="hint" style="padding-left:0;padding-right:0">Струми — сирі значення BMS, масштаб не підтверджено</div>`
+    ) : '');
   } else
   $('temps').innerHTML = b.temps.map((t, i) => `<div class="card"><div class="lbl">${i === 0 && b.temps.length > 1 ? 'MOS' : 'T' + (b.temps.length > 1 ? i : i + 1)}</div><div class="val">${fmt(t, 1)} °C</div></div>`).join('');
   }
