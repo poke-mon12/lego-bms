@@ -1,6 +1,6 @@
 'use strict';
 /* JBD BMS PWA — Web Bluetooth, протокол JBD (Xiaoxiang) */
-const VERSION = '1.15.3';
+const VERSION = '1.15.4';
 const SVC = 0xff00, RX = 0xff01, TX = 0xff02;
 // Felicity Solar (FLA/FLB/LPBF): текстові команди, відповідь JSON
 const FEL_SVC = '6e6f736a-4643-4d44-8fa9-0fafd005e455';
@@ -163,7 +163,7 @@ async function connect() {
     const optSvcs = [...new Set([SVC, FEL_SVC, AT_SVC, DALY_SVC, ...(wide ? PROBE_SVCS : []), ...extraUuids()])];
     if (!bmsOnly) showScanHint('Повне сканування всіх Bluetooth-пристроїв на Android повільне (до кількох хвилин) — так працює система. Для миттєвого пошуку увімкніть «тільки BMS».');
     const req = bmsOnly
-      ? { filters: [SVC, FEL_SVC, AT_SVC, DALY_SVC].map(s => ({ services: [s] })), optionalServices: optSvcs }
+      ? { filters: [...[SVC, FEL_SVC, AT_SVC, DALY_SVC].map(s => ({ services: [s] })), { namePrefix: 'F0' }], optionalServices: optSvcs }  // Felicity рекламує лише імʼя (SN «F0…»), не сервіс
       : { acceptAllDevices: true, optionalServices: optSvcs };
     dev = await navigator.bluetooth.requestDevice(req);
     dev.addEventListener('gattserverdisconnected', onDisc);
@@ -391,11 +391,18 @@ function applyDriverUi0() {
       + '<div id="felSetCard"><div class="kv"><span>Натисни «Прочитати»</span><span></span></div></div>'
       + '<button id="felSetBtn" class="btn" style="margin-top:8px">Прочитати налаштування</button></div>'
       + '<div class="card"><div class="ct">Ручний запит</div>'
-      + '<p class="lbl" style="font-size:13px">Запис налаштувань потребує HCI-снапу Fsolar. Нижче — довільна команда до BMS:</p>'
-      + '<div style="display:flex;gap:8px;margin:8px 0"><input id="felParaCmd" value="get dev set infor" style="flex:1;padding:8px;font-family:monospace;font-size:13px"><button id="felParaBtn" class="btn">Запитати</button></div>'
+      + '<p class="lbl" style="font-size:13px">Запис налаштувань потребує HCI-снапу Fsolar. Відомі команди (команди для переліку всіх немає):</p>'
+      + '<select id="felCmdSel" style="width:100%;padding:8px;margin-bottom:6px;font-family:monospace;font-size:13px">'
+      + '<option value="get dev real infor">get dev real infor — телеметрія</option>'
+      + '<option value="get dev set infor" selected>get dev set infor — налаштування</option>'
+      + '<option value="get dev basice infor">get dev basice infor — версії прошивки</option>'
+      + '<option value="get Date">get Date — дата / сигнал</option>'
+      + '</select>'
+      + '<div style="display:flex;gap:8px;margin:0 0 8px"><input id="felParaCmd" value="get dev set infor" style="flex:1;padding:8px;font-family:monospace;font-size:13px"><button id="felParaBtn" class="btn">Запитати</button></div>'
       + '<textarea id="felParaOut" readonly placeholder="Відповідь BMS зʼявиться тут" style="width:100%;box-sizing:border-box;min-height:150px;font-family:monospace;font-size:12px;white-space:pre"></textarea>'
       + '<button id="felParaCopy" class="btn" style="margin-top:8px">Копіювати</button></div>';
     $('felSetBtn').onclick = felReadSet;
+    $('felCmdSel').onchange = () => { $('felParaCmd').value = $('felCmdSel').value; };
     $('felParaBtn').onclick = async () => {
       const cmd = $('felParaCmd').value.trim(); if (!cmd) return;
       $('felParaBtn').disabled = true; $('felParaOut').value = 'запит…';
@@ -1220,7 +1227,7 @@ function renderMon() {
     $('temps').innerHTML = b.temps.map((t, i) => `<div class="card"><div class="lbl">${b.tnames[i] || ('T' + (i + 1))}</div><div class="val">${fmt(t, 1)} °C</div></div>`).join('');
     if (b.jk) $('cDelta').innerHTML += b.balOn ? ` · баланс <b class="mono">${fmt(b.balCur, 2)} A</b>` : '';
   } else {
-  const tCards = b.fel ? b.temps.map((t, i) => ['Банки T' + (i + 1), t]).concat((b.boardTemps || []).map((t, i) => ['Плата BMS ' + (i + 1), t])) : null;
+  const tCards = b.fel ? b.temps.map((t, i) => ['Банки T' + (i + 1), t]) : null;  // BTemp[1] (напр. 256) — не температура, не показуємо
   if (b.fel) {
     $('temps').innerHTML = tCards.map(([n, t]) => `<div class="card"><div class="lbl">${n}</div><div class="val">${fmt(t, 1)} °C</div></div>`).join('');
     const L = b.limits;
@@ -1228,7 +1235,9 @@ function renderMon() {
     const modeTxt = b.a > 0.5 ? 'Заряд' : b.a < -0.5 ? 'Розряд' : 'Спокій';
     let sr = `<div class="kv"><span>Режим</span><b class="mono">${modeTxt}</b></div>`;
     if (b.heat != null) sr += `<div class="kv"><span>Підігрів</span><b class="mono">${b.heat ? 'увімк.' : 'вимк.'}</b></div>`;
-    if (b.mm) sr += `<div class="kv"><span>Банка макс/мін</span><b class="mono" style="white-space:nowrap">${(b.mm.max / 1000).toFixed(3)}/${(b.mm.min / 1000).toFixed(3)} (№${b.mm.maxI + 1}/${b.mm.minI + 1})</b></div>`;
+    if (b.mm) sr += `<div style="display:flex;gap:8px;margin:4px 0 2px">`
+      + `<div class="cell min" style="flex:1;text-align:center"><span class="lbl">мін</span><b class="mono">${(b.mm.min / 1000).toFixed(3)}</b></div>`
+      + `<div class="cell max" style="flex:1;text-align:center"><span class="lbl">макс</span><b class="mono">${(b.mm.max / 1000).toFixed(3)}</b></div></div>`;
     if (b.packV && b.packV.length) sr += `<div class="kv"><span>Пакетів</span><b class="mono">${b.packV.length}${b.packV.length > 1 ? ' · ' + b.packV.map(v => fmt(v, 2)).join(' / ') + ' V' : ''}</b></div>`;
     if (b.bbfault || b.bbwarn) sr += `<div class="kv"><span>Аварії 2-го рівня</span><b class="mono" style="color:#B45309">fault ${b.bbfault} / warn ${b.bbwarn}</b></div>`;
     sr += `<div class="kv"><span>Статус E/B</span><b class="mono">0x${(b.estate || 0).toString(16).toUpperCase()} / 0x${(b.state || 0).toString(16).toUpperCase()}</b></div>`;
