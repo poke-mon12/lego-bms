@@ -1,6 +1,6 @@
 'use strict';
 /* JBD BMS PWA — Web Bluetooth, протокол JBD (Xiaoxiang) */
-const VERSION = '1.15.2';
+const VERSION = '1.15.3';
 const SVC = 0xff00, RX = 0xff01, TX = 0xff02;
 // Felicity Solar (FLA/FLB/LPBF): текстові команди, відповідь JSON
 const FEL_SVC = '6e6f736a-4643-4d44-8fa9-0fafd005e455';
@@ -229,20 +229,44 @@ async function gattConnect() {
 }
 
 /* ---------- Felicity ---------- */
+async function felReadSet() {
+  const card = $('felSetCard'); if (!card) return;
+  card.innerHTML = '<div class="kv"><span>Читання…</span><span></span></div>';
+  try { felRenderSet(await exclusive(() => felCmd('get dev set infor'))); }
+  catch (e) { card.innerHTML = '<div class="kv"><span>Помилка</span><span>' + e.message + '</span></div>'; }
+}
+function felRenderSet(j) {
+  const card = $('felSetCard'); if (!card) return;
+  const row = (l, v) => `<div class="kv"><span>${l}</span><b class="mono">${v}</b></div>`;
+  let h = '';
+  if (j.BatAhM != null) h += row('Повна ємність', (j.BatAhM / 10).toFixed(1) + ' Ah');
+  if (j.BatAhR != null) h += row('Залишок', (j.BatAhR / 10).toFixed(1) + ' Ah');
+  if (j.ttlPack != null) h += row('Пакетів', j.ttlPack + (j.index != null ? ' (цей №' + j.index + ')' : ''));
+  if (j.HStartT != null) h += row('Підігрів: старт', j.HStartT + ' °C');
+  if (j.HStopT != null) h += row('Підігрів: стоп', j.HStopT + ' °C');
+  if (j.BHtCur != null) h += row('Підігрів: струм', j.BHtCur);
+  if (j.SOCDoD != null) h += row('SOC DoD', j.SOCDoD);
+  if (j.CCuAdj != null) h += row('Калібр. струму заряд', j.CCuAdj);
+  if (j.DDuAjd != null) h += row('Калібр. струму розряд', j.DDuAjd);
+  card.innerHTML = h || '<div class="kv"><span>Немає полів</span><span></span></div>';
+}
 async function felConnect(srv) {
   rxCh = await srv.getCharacteristic(FEL_RX);
   const tx = await srv.getCharacteristic(FEL_TX);
   rxCh.addEventListener('characteristicvaluechanged', felNotify);
-  // перше підключення: Android покаже запит на створення пари — PIN 123456
-  for (let i = 0; ; i++) {
-    try { await rxCh.startNotifications(); break; }
+  // активація сповіщень; для вже спареної батареї проходить за 1-2 спроби (тихо),
+  // інакше Android показує запит на зʼєднання (часто як сповіщення у шторці)
+  let paired = false;
+  for (let i = 0; i < 8; i++) {
+    try { await rxCh.startNotifications(); paired = true; break; }
     catch (e) {
-      if (i >= 4) throw new Error('Не вдалося створити пару з батареєю (' + e.message + '). Створіть пару в налаштуваннях Bluetooth, PIN 123456');
-      log('створення пари: ' + e.message + ' — очікую PIN…');
-      toast('Підтвердіть створення пари, PIN 123456', 6000);
-      await sleep(6000);
+      log('активація сповіщень: ' + e.message);
+      if (i === 2) showScanHint('Якщо Android показав запит на зʼєднання — відкрий шторку сповіщень і підтверди (PIN 123456). Якщо пару вже створено — просто зачекай…');
+      await sleep(2500);
     }
   }
+  showScanHint('');
+  if (!paired) throw new Error('Не вдалося активувати звʼязок. Якщо пари немає — створи її: Налаштування → Bluetooth, PIN 123456, тоді підключись знову.');
   txCh = tx; felBuf = '';
   $('dName').textContent = dev.name || 'Felicity';
   setConn('on');
@@ -362,13 +386,16 @@ function applyDriverUi0() {
       $('pBody').innerHTML = '<div class="card"><div class="ct">Daly Smart BMS</div><p class="lbl" style="font-size:14px">Моніторинг працює. Зміна параметрів Daly — наступним кроком, після звірки даних з офіційним застосунком. Сирий кадр — у «Сервісі».</p></div>';
       $('bReadP').disabled = true;
     } else {
-    $('pInfo').textContent = 'Felicity: зміна параметрів ще не підтримується';
-    $('pBody').innerHTML = '<div class="card"><div class="ct">Felicity Solar</div>'
-      + '<p class="lbl" style="font-size:14px">Запис налаштувань потребує Bluetooth-логу (HCI snoop) офіційного Fsolar. Моніторинг працює повністю.</p>'
-      + '<p class="lbl" style="font-size:14px">Можна запитати у BMS довільну команду і скопіювати відповідь (наприклад кадр параметрів):</p>'
-      + '<div style="display:flex;gap:8px;margin:8px 0"><input id="felParaCmd" value="get dev para" style="flex:1;padding:8px;font-family:monospace;font-size:13px"><button id="felParaBtn" class="btn">Запитати</button></div>'
-      + '<textarea id="felParaOut" readonly placeholder="Відповідь BMS зʼявиться тут" style="width:100%;box-sizing:border-box;min-height:160px;font-family:monospace;font-size:12px;white-space:pre"></textarea>'
+    $('pInfo').textContent = 'Felicity: налаштування лише для перегляду';
+    $('pBody').innerHTML = '<div class="card"><div class="ct">Налаштування Felicity (перегляд)</div>'
+      + '<div id="felSetCard"><div class="kv"><span>Натисни «Прочитати»</span><span></span></div></div>'
+      + '<button id="felSetBtn" class="btn" style="margin-top:8px">Прочитати налаштування</button></div>'
+      + '<div class="card"><div class="ct">Ручний запит</div>'
+      + '<p class="lbl" style="font-size:13px">Запис налаштувань потребує HCI-снапу Fsolar. Нижче — довільна команда до BMS:</p>'
+      + '<div style="display:flex;gap:8px;margin:8px 0"><input id="felParaCmd" value="get dev set infor" style="flex:1;padding:8px;font-family:monospace;font-size:13px"><button id="felParaBtn" class="btn">Запитати</button></div>'
+      + '<textarea id="felParaOut" readonly placeholder="Відповідь BMS зʼявиться тут" style="width:100%;box-sizing:border-box;min-height:150px;font-family:monospace;font-size:12px;white-space:pre"></textarea>'
       + '<button id="felParaCopy" class="btn" style="margin-top:8px">Копіювати</button></div>';
+    $('felSetBtn').onclick = felReadSet;
     $('felParaBtn').onclick = async () => {
       const cmd = $('felParaCmd').value.trim(); if (!cmd) return;
       $('felParaBtn').disabled = true; $('felParaOut').value = 'запит…';
@@ -378,6 +405,7 @@ function applyDriverUi0() {
     };
     $('felParaCopy').onclick = () => { navigator.clipboard?.writeText($('felParaOut').value); toast('Скопійовано'); };
     $('bReadP').disabled = true;
+    setTimeout(() => { felReadSet(); }, 1200);
     }
   } else $('bReadP').disabled = false;
 }
@@ -1200,7 +1228,7 @@ function renderMon() {
     const modeTxt = b.a > 0.5 ? 'Заряд' : b.a < -0.5 ? 'Розряд' : 'Спокій';
     let sr = `<div class="kv"><span>Режим</span><b class="mono">${modeTxt}</b></div>`;
     if (b.heat != null) sr += `<div class="kv"><span>Підігрів</span><b class="mono">${b.heat ? 'увімк.' : 'вимк.'}</b></div>`;
-    if (b.mm) sr += `<div class="kv"><span>Макс / мін банка</span><b class="mono">${(b.mm.max / 1000).toFixed(3)} (№${b.mm.maxI + 1}) / ${(b.mm.min / 1000).toFixed(3)} (№${b.mm.minI + 1})</b></div>`;
+    if (b.mm) sr += `<div class="kv"><span>Банка макс/мін</span><b class="mono" style="white-space:nowrap">${(b.mm.max / 1000).toFixed(3)}/${(b.mm.min / 1000).toFixed(3)} (№${b.mm.maxI + 1}/${b.mm.minI + 1})</b></div>`;
     if (b.packV && b.packV.length) sr += `<div class="kv"><span>Пакетів</span><b class="mono">${b.packV.length}${b.packV.length > 1 ? ' · ' + b.packV.map(v => fmt(v, 2)).join(' / ') + ' V' : ''}</b></div>`;
     if (b.bbfault || b.bbwarn) sr += `<div class="kv"><span>Аварії 2-го рівня</span><b class="mono" style="color:#B45309">fault ${b.bbfault} / warn ${b.bbwarn}</b></div>`;
     sr += `<div class="kv"><span>Статус E/B</span><b class="mono">0x${(b.estate || 0).toString(16).toUpperCase()} / 0x${(b.state || 0).toString(16).toUpperCase()}</b></div>`;
