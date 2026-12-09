@@ -1,6 +1,6 @@
 'use strict';
 /* JBD BMS PWA — Web Bluetooth, протокол JBD (Xiaoxiang) */
-const VERSION = '1.15.1';
+const VERSION = '1.15.2';
 const SVC = 0xff00, RX = 0xff01, TX = 0xff02;
 // Felicity Solar (FLA/FLB/LPBF): текстові команди, відповідь JSON
 const FEL_SVC = '6e6f736a-4643-4d44-8fa9-0fafd005e455';
@@ -1149,6 +1149,15 @@ function renderMon() {
   const chg = !!(b.fet & 1), dsg = !!(b.fet & 2);
   $('swChg').classList.toggle('on', chg); $('mChgT').textContent = chg ? 'Увімкнено' : 'Вимкнено';
   $('swDsg').classList.toggle('on', dsg); $('mDsgT').textContent = dsg ? 'Увімкнено' : 'Вимкнено';
+  const ms = $('monStat');
+  if (b.fet != null) {
+    const balAct = !!b.bal || !!b.balOn;
+    const sc = (l, v, good) => `<div class="card" style="padding:5px 10px"><div class="lbl">${l}</div><div style="font-weight:600;color:${good ? 'var(--ok)' : 'var(--bad)'}">${v}</div></div>`;
+    ms.style.display = 'grid';
+    ms.innerHTML = sc('заряд', chg ? 'дозволено' : 'заборонено', chg)
+      + sc('розряд', dsg ? 'дозволено' : 'заборонено', dsg)
+      + `<div class="card" style="padding:5px 10px"><div class="lbl">балансування</div><div style="font-weight:600">${balAct ? 'активне' : 'немає'}</div></div>`;
+  } else ms.style.display = 'none';
 
   const act = PROT.filter((_, i) => b.prot & (1 << i));
   if (b.fel || b.jk || b.daly) {
@@ -1169,10 +1178,9 @@ function renderMon() {
     $('cTitle').textContent = 'Банки · ' + n + 'S';
     $('cDelta').innerHTML = 'Δ <b class="mono" style="color:var(--ink)">' + (max - min) + ' mV</b>';
     const lo = Number(params?.cuvp ?? 2800), hi = Number(params?.covp ?? 4200);
-    const iMax = cellsMv.indexOf(max), iMin = cellsMv.indexOf(min);
     $('cells').innerHTML = cellsMv.map((mv, i) => {
       let c = 'cell';
-      if (mv < 500) c += ' zero'; else if (i === iMax && max !== min) c += ' max'; else if (i === iMin && max !== min) c += ' min';
+      if (mv < 500) c += ' zero'; else if (mv === max && max !== min) c += ' max'; else if (mv === min && max !== min) c += ' min';
       if (b.bal & (1 << i)) c += ' bal';
       const pct = Math.max(0, Math.min(100, (mv - lo) / (hi - lo) * 100));
       return `<div class="${c}"><span class="lbl">#${i + 1}</span><b class="mono">${(mv / 1000).toFixed(3)}</b><div class="bar"><i style="width:${pct}%"></i></div></div>`;
